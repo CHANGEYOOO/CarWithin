@@ -21,7 +21,7 @@ final class HandlebarBluetoothControl {
     }
 
     enum Gesture: String, CaseIterable {
-        case up, down, doubleUp, doubleDown
+        case up, down, doubleUp, doubleDown, holdUp, holdDown
 
         var title: String {
             switch self {
@@ -29,6 +29,8 @@ final class HandlebarBluetoothControl {
             case .down: CWL("音量－")
             case .doubleUp: CWL("双击音量＋")
             case .doubleDown: CWL("双击音量－")
+            case .holdUp: CWL("长按音量＋")
+            case .holdDown: CWL("长按音量－")
             }
         }
     }
@@ -36,12 +38,31 @@ final class HandlebarBluetoothControl {
     struct Actions: Equatable {
         var values: [Gesture: CarPlayControl]
         static let navigation = Self(values: [.up: .knobPrevious, .down: .knobNext, .doubleUp: .select, .doubleDown: .back])
+        static let navigationHold = Self(values: [.up: .knobPrevious, .down: .knobNext, .holdUp: .select, .holdDown: .back])
         static let siriHome = Self(values: [.up: .siri, .down: .home])
         static let confirmBack = Self(values: [.up: .select, .down: .back])
     }
 
     var onControl: ((CarPlayControl) -> Void)?
     var onLog: ((String) -> Void)?
+    var onDiagnosticsChanged: (() -> Void)?
+    private(set) var volumeEventCount = 0
+    private(set) var volumeRestoreEventCount = 0
+    private(set) var lastVolumeEvent: String?
+    private(set) var lastMappedAction: String?
+    private var lastEventTime: TimeInterval?
+
+    var diagnosticStatus: String {
+        let output = audio.currentRoute.outputs.map(\.portName).joined(separator: "、")
+        let listening = volumeObservation != nil && hasCurrentRoute ? "监听中" : "未监听"
+        return "\(listening) · 音频输出：\(output.isEmpty ? "无" : output) · 音量 \(volumePercent(audio.outputVolume))%"
+    }
+
+    private func dispatch(_ control: CarPlayControl) {
+        lastMappedAction = control.title
+        onDiagnosticsChanged?()
+        onControl?(control)
+    }
 
     private struct VolumeWrite {
         let id = UUID()
@@ -66,17 +87,53 @@ final class HandlebarBluetoothControl {
     private var lastVolumeSample: Float?
     private var lastAudioState: String?
     private var actions: Actions = .navigation
-    private var pendingVolumeTap: (id: UUID, up: Bool, work: DispatchWorkItem)?
+    private struct PendingVolumeTap {
+        let id: UUID
+        let up: Bool
+        let count: Int
+        let work: DispatchWorkItem
+    }
+    private var pendingVolumeTap: PendingVolumeTap?
+    private var trackCommandTargets: [(MPRemoteCommand, Any)] = []
+    private var usesTrackCommands = false
+    private var doubleTapWindow: TimeInterval = 0.28
 
-    func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView) {
-        if self.actions != actions {
+    private func refreshTrackCommands() {
+        trackCommandTargets.forEach { $0.0.removeTarget($0.1) }
+        trackCommandTargets.removeAll()
+        guard usesTrackCommands, hasCurrentRoute else { return }
+        let center = MPRemoteCommandCenter.shared()
+        for (command, gesture) in [(center.nextTrackCommand, Gesture.holdUp),
+                                   (center.previousTrackCommand, Gesture.holdDown)] {
+            guard let control = actions.values[gesture] else { continue }
+            let session = observationID
+            let target = command.addTarget { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.observationID == session, self.usesTrackCommands,
+                          self.hasCurrentRoute, self.actions.values[gesture] == control else { return }
+                    self.onLog?("车把媒体指令：\(gesture.title)")
+                    self.dispatch(control)
+                }
+                return .success
+            }
+            trackCommandTargets.append((command, target))
+        }
+    }
+
+    func update(volume: Bool, actions: Actions, restoreVolume: Bool, useTrackCommands: Bool, doubleTapWindow: TimeInterval, host: UIView) {
+        defer { onDiagnosticsChanged?() }
+        let mappingChanged = self.actions != actions || usesTrackCommands != useTrackCommands
+        if mappingChanged || self.doubleTapWindow != doubleTapWindow {
             pendingVolumeTap?.work.cancel()
             pendingVolumeTap = nil
             self.actions = actions
+            self.doubleTapWindow = doubleTapWindow
         }
         guard volume else { stop(); return }
         let outputs = audio.currentRoute.outputs
-        let route = outputs.first { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }
+        let route = outputs.first {
+            $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }
         if route == nil, siriProbe != nil {
             clearVolumeRestore()
             logSiriAudioState()
@@ -89,7 +146,7 @@ final class HandlebarBluetoothControl {
                 pendingVolumeTap = nil
                 lastVolumeSample = audio.outputVolume
             } else {
-                stop()
+                stop(resetDiagnostics: false)
             }
             routeID = route?.uid
         }
@@ -112,6 +169,10 @@ final class HandlebarBluetoothControl {
                     }
                 }
             }
+        }
+        if mappingChanged || usesTrackCommands != useTrackCommands {
+            usesTrackCommands = useTrackCommands
+            refreshTrackCommands()
         }
         guard restoreVolume else {
             clearVolumeRestore()
@@ -198,7 +259,9 @@ final class HandlebarBluetoothControl {
         Int((100 * value).rounded())
     }
 
-    func stop() {
+    func stop(resetDiagnostics: Bool = true) {
+        usesTrackCommands = false
+        refreshTrackCommands()
         endSiriProbe()
         routeID = nil
         observationID = UUID()
@@ -207,6 +270,14 @@ final class HandlebarBluetoothControl {
         volumeObservation = nil
         pendingVolumeTap?.work.cancel()
         pendingVolumeTap = nil
+        if resetDiagnostics {
+            volumeEventCount = 0
+            volumeRestoreEventCount = 0
+            lastVolumeEvent = nil
+            lastMappedAction = nil
+        }
+        lastEventTime = nil
+        onDiagnosticsChanged?()
     }
 
     private var hasCurrentRoute: Bool {
@@ -231,8 +302,16 @@ final class HandlebarBluetoothControl {
         if let write = volumeWrite, write.matches(from: old, to: new) {
             anchor = new
             volumeWrite = nil
+            volumeRestoreEventCount += 1
+            onDiagnosticsChanged?()
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        let interval = lastEventTime.map { " · 间隔 \(Int((now - $0) * 1_000)) ms" } ?? ""
+        lastEventTime = now
+        volumeEventCount += 1
+        lastVolumeEvent = "\(new > old ? "音量＋" : "音量－") · \(volumePercent(old))% → \(volumePercent(new))%\(interval)"
+        onDiagnosticsChanged?()
         if let anchor { restore(to: anchor) }
         handleVolumeTap(up: new > old)
     }
@@ -273,26 +352,42 @@ final class HandlebarBluetoothControl {
     private func handleVolumeTap(up: Bool) {
         let single = actions.values[up ? .up : .down]
         let double = actions.values[up ? .doubleUp : .doubleDown]
+        let hold = usesTrackCommands ? nil : actions.values[up ? .holdUp : .holdDown]
+        var count = 1
         if let previous = pendingVolumeTap {
             previous.work.cancel()
             pendingVolumeTap = nil
-            if previous.up == up, let double {
-                onControl?(double)
-                return
+            if previous.up == up {
+                if hold != nil {
+                    count = previous.count + 1
+                } else if let double {
+                    dispatch(double)
+                    return
+                }
+            } else if previous.count < 3,
+                      let previousSingle = actions.values[previous.up ? .up : .down] {
+                dispatch(previousSingle)
             }
-            if let previousSingle = actions.values[previous.up ? .up : .down] { onControl?(previousSingle) }
         }
-        guard double != nil else {
-            if let single { onControl?(single) }
+        guard hold != nil || double != nil else {
+            if let single { dispatch(single) }
             return
         }
+        // iOS volume observation supplies changes only. Use a burst of repeats
+        // as evidence of a hold, then suppress further repeats until it goes quiet.
         let id = UUID()
+        let fireSingleWhenQuiet = count < 3
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.pendingVolumeTap?.id == id else { return }
             self.pendingVolumeTap = nil
-            if self.hasCurrentRoute, let single { self.onControl?(single) }
+            if fireSingleWhenQuiet, self.hasCurrentRoute, let single { self.dispatch(single) }
         }
-        pendingVolumeTap = (id, up, work)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+        pendingVolumeTap = PendingVolumeTap(id: id, up: up, count: count, work: work)
+        let interval = hold == nil ? doubleTapWindow : (count == 1 ? 0.55 : 0.35)
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: work)
+        if count == 3, let hold {
+            onLog?("车把按键：识别到\(up ? Gesture.holdUp.title : Gesture.holdDown.title)")
+            dispatch(hold)
+        }
     }
 }

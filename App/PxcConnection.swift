@@ -9,7 +9,7 @@ import Foundation
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
     enum Variant: Equatable {
-        case standard, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl
+        case standard, cfmoto450CLC, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl
 
         var packageName: String? { self == .ns125la || usesWakeProbe ? "com.sundirohonda.app" : nil }
         var skipsEasyConnDiscovery: Bool { self == .ns150la || self == .ns150gx25 }
@@ -78,8 +78,10 @@ final class PxcConnection: @unchecked Sendable {
     private var identity: TailingIdentity?
     private var huid: String?
     private var video: TailingSocket?
+    private var videoGeneration = 0
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
     private var p2cChannel: TailingSocket?
+    private var heartbeatTimer: DispatchSourceTimer?
     private var pendingSwitchFront = false
     private var configured = false
     private var mediaStarted = false
@@ -110,6 +112,11 @@ final class PxcConnection: @unchecked Sendable {
     var mediaSize: MediaSize {
         condition.lock(); defer { condition.unlock() }
         return negotiated
+    }
+
+    var currentVideoGeneration: Int {
+        condition.lock(); defer { condition.unlock() }
+        return videoGeneration
     }
 
     /// 由本机 IP 推出来的仪表网关地址：春风仪表热点固定把仪表放在网关（.1）。
@@ -159,7 +166,7 @@ final class PxcConnection: @unchecked Sendable {
         let requestedExtension = body.count >= 30 ? body[body.startIndex + 29] : 0
         let extensionFlag: UInt8?
         switch variant {
-        case .standard, .qj600RS, .ns150gx25, .ufr150vvl: extensionFlag = requestedExtension
+        case .standard, .cfmoto450CLC, .qj600RS, .ns150gx25, .ufr150vvl: extensionFlag = requestedExtension
         case .yilianTravel: extensionFlag = nil
         case .ns150la: extensionFlag = nil
         case .ns125la: extensionFlag = requestedExtension == 0 ? nil : requestedExtension
@@ -169,7 +176,7 @@ final class PxcConnection: @unchecked Sendable {
             : MediaSize(width: width & ~1, height: height % 2 == 0 ? height : height + 1, fps: fps)
         let replyEncoder: UInt32
         switch variant {
-        case .standard, .qj600RS, .ns150gx25, .ufr150vvl: replyEncoder = encoder == 0 ? 2 : encoder
+        case .standard, .cfmoto450CLC, .qj600RS, .ns150gx25, .ufr150vvl: replyEncoder = encoder == 0 ? 2 : encoder
         case .ns150la, .ns125la: replyEncoder = 3
         case .yilianTravel: replyEncoder = 0
         }
@@ -191,6 +198,9 @@ final class PxcConnection: @unchecked Sendable {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
                 log("EasyConn 未发现 mDNS，尝试用户地址/网关的 10930 完整握手；失败不会视为已找到仪表")
             }
+            guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
+        } else if variant == .cfmoto450CLC && targetIP.isEmpty {
+            targetIP = Self.gateway(for: localIP) ?? ""
             guard !targetIP.isEmpty, targetIP != localIP else { throw TailingError.protocolFailure("未找到仪表地址") }
         }
         let loaded = try identityProvider()
@@ -316,17 +326,31 @@ final class PxcConnection: @unchecked Sendable {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
                 if port == Port.video {
+                    var replacedVideo: TailingSocket?
                     condition.lock()
-                    if video == nil && !closed { video = socket; condition.broadcast() }
-                    else {
+                    if video == nil && !closed {
+                        video = socket
+                        videoGeneration += 1
+                        condition.broadcast()
+                    } else if closed || variant != .cfmoto450CLC {
                         socket.close()
                         // Sundiro Honda instruments with pull pacing treat a closed video socket as a session failure.
                         if variant.respondsToEveryPull {
                             condition.unlock()
                             continue
                         }
+                    } else {
+                        replacedVideo = video
+                        video = socket
+                        pendingFrameRequests = 0
+                        videoGeneration += 1
+                        condition.broadcast()
                     }
                     condition.unlock()
+                    if let replacedVideo {
+                        replacedVideo.close()
+                        log("\(dashboard) 视频通道 TCP\(port) 已切换为新连接")
+                    }
                 }
                 DispatchQueue.global(qos: .userInitiated).async { [self] in serve(socket, port: port) }
             }
@@ -357,6 +381,12 @@ final class PxcConnection: @unchecked Sendable {
                 }
             }
         } catch {
+            if port == Port.video && variant == .cfmoto450CLC {
+                condition.lock()
+                let replaced = video !== socket
+                condition.unlock()
+                if replaced { return }
+            }
             if let tailing = error as? TailingError, case .closed = tailing,
                !variant.respondsToEveryPull || port != Port.video || isClosed { return }
             if !isClosed { log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)") }
@@ -376,15 +406,21 @@ final class PxcConnection: @unchecked Sendable {
             if variant.usesWakeProbe { log("\(dashboard) 主控制通道握手 0x00010000 → 0x00010001") }
         case Command.channelData:
             try reply(socket, request, payload: Data())
-            guard variant == .ns125la else { break }
-            // 收到 0x00020000 的这条 10922 连接就是 P2C 主动推送通道。
-            condition.lock()
-            p2cChannel = socket
-            let pending = pendingSwitchFront
-            pendingSwitchFront = false
-            condition.unlock()
-            log("\(dashboard) P2C 通道就绪（0x00020000）")
-            if pending { try sendSwitchFront(socket) }
+            if variant == .ns125la {
+                // 收到 0x00020000 的这条 10922 连接就是 P2C 主动推送通道。
+                condition.lock()
+                p2cChannel = socket
+                let pending = pendingSwitchFront
+                pendingSwitchFront = false
+                condition.unlock()
+                log("\(dashboard) P2C 通道就绪（0x00020000）")
+                if pending { try sendSwitchFront(socket) }
+            } else if variant == .cfmoto450CLC {
+                condition.lock()
+                p2cChannel = socket
+                condition.unlock()
+                try startReverseChannel(socket)
+            }
         case Command.clientInfo:
             try clientInfo(socket, request)
         case Command.querySpeed:
@@ -411,12 +447,13 @@ final class PxcConnection: @unchecked Sendable {
              Command.queryStatus where variant.usesWakeProbe,
              Command.queryWeather where variant.usesWakeProbe:
             try reply(socket, request, payload: Data())
-        case Command.updateNotice where variant.usesWakeProbe:
+        case Command.updateNotice where variant.usesWakeProbe || variant == .cfmoto450CLC:
             // Match the instrument's empty acknowledgement without opening an update session.
             try reply(socket, request, payload: Data())
             log("\(dashboard) 收到 0x000104a0，已回复空确认 0x000104a1")
-        case Command.queryTime where variant.usesWakeProbe:
+        case Command.queryTime where variant.usesWakeProbe || variant == .cfmoto450CLC:
             try reply(socket, request, payload: Self.timePayload())
+            if !variant.usesWakeProbe { log("\(dashboard) 仪表请求同步时间 → 已回 0x00010451") }
         case Command.instrumentLog where acknowledgesInstrumentLog:
             try socket.write(TailingProtocol.control(request.command &+ 1, identifier: request.identifier))
             log("\(dashboard) 已确认仪表运行日志（0x00010781）")
@@ -425,7 +462,7 @@ final class PxcConnection: @unchecked Sendable {
         default:
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
                        request.command, request.payload.count))
-            if (variant == .ns125la || variant == .ns150gx25 || variant == .qj600RS || variant == .yilianTravel), Self.needsGenericAck(request.command) {
+            if (variant == .cfmoto450CLC || variant == .ns125la || variant == .ns150gx25 || variant == .qj600RS || variant == .yilianTravel), Self.needsGenericAck(request.command) {
                 try reply(socket, request, payload: Data())
                 log(String(format: "\(dashboard) → 已回 0x%08x", request.command &+ 1))
             }
@@ -557,9 +594,54 @@ final class PxcConnection: @unchecked Sendable {
         log("\(dashboard) → 已发 0x000201d0 SWITCH_FRONT")
     }
 
+    /// 春风/MotoPlay：收到 0x00020000 后发送反向控制初始化状态，并每 2 秒发 0x70000000 保活，防止仪表 7 秒看门狗断流。
+    private func startReverseChannel(_ socket: TailingSocket) throws {
+        try socket.write(TailingProtocol.control(0x204c0, identifier: 1, payload: try TailingProtocol.json(["state": 0, "msg": ""])))
+        try socket.write(TailingProtocol.control(0x20020, identifier: 2, payload: try TailingProtocol.json(phone.display(mode: 2))))
+        try socket.write(TailingProtocol.control(0x20030, identifier: 3, payload: try TailingProtocol.json(phone.display(mode: 1))))
+        try socket.write(TailingProtocol.control(0x20050, identifier: 4))
+        try socket.write(TailingProtocol.control(0x205a0, identifier: 5, payload: try TailingProtocol.json(["isMaskVisible": false])))
+        try socket.write(TailingProtocol.control(0x20590, identifier: 6, payload: try TailingProtocol.json(["control": 1])))
+        startHeartbeat(socket)
+        log("\(dashboard) P2C 通道已就绪，已发送初始化状态并启动 2 秒心跳保活")
+    }
+
+    private func startHeartbeat(_ socket: TailingSocket) {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "CarWithin.pxc.heartbeat"))
+        var identifier: UInt32 = 7
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self, weak socket] in
+            guard let self, let socket else { return }
+            self.condition.lock()
+            let stillCurrent = !self.closed && self.p2cChannel === socket
+            self.condition.unlock()
+            guard stillCurrent else { return }
+            do {
+                try socket.write(TailingProtocol.control(Command.heartbeat, identifier: identifier))
+                identifier &+= 1
+            } catch {
+                self.condition.lock()
+                let active = !self.closed && self.p2cChannel === socket
+                self.condition.unlock()
+                if active { self.fail(TailingError.channel("发送会话保活", error)) }
+            }
+        }
+        condition.lock()
+        guard !closed, p2cChannel === socket else {
+            condition.unlock()
+            timer.cancel()
+            timer.resume()
+            return
+        }
+        let previous = heartbeatTimer
+        heartbeatTimer = timer
+        timer.resume()
+        condition.unlock()
+        previous?.cancel()
+    }
+
     private func reply(_ socket: TailingSocket, _ request: TailingProtocol.Control, payload: Data) throws {
-        let identifier = variant == .ns150gx25 ? request.identifier : 0
-        try socket.write(TailingProtocol.control(request.command &+ 1, identifier: identifier, payload: payload))
+        try socket.write(TailingProtocol.control(request.command &+ 1, identifier: request.identifier, payload: payload))
     }
 
     static func timePayload(now: Date = Date(), timeZone: TimeZone = .current) throws -> Data {
@@ -626,6 +708,10 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 仪表要求开流，已回 113（等待仪表逐帧拉画面）")
         case Command.dataNext:
             condition.lock()
+            if variant == .cfmoto450CLC, port == Port.video, video !== socket {
+                condition.unlock()
+                return
+            }
             // Sundiro Honda instruments expect a length reply for every pull, including empty frames.
             pendingFrameRequests = variant.respondsToEveryPull ? pendingFrameRequests + 1 : 1
             condition.broadcast()
@@ -729,10 +815,13 @@ final class PxcConnection: @unchecked Sendable {
         closed = true
         p2cChannel = nil
         pendingSwitchFront = false
+        let timer = heartbeatTimer
+        heartbeatTimer = nil
         let sockets = resources
         resources.removeAll()
         condition.broadcast()
         condition.unlock()
+        timer?.cancel()
         sockets.forEach { $0.close() }
     }
 }

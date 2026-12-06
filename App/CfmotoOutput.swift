@@ -202,6 +202,7 @@ final class CfmotoOutput {
                             onReconnected?(attemptAddress)
                         }
                         var first = true
+                        var lastVideoGeneration = conn.currentVideoGeneration
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
                         let usesPacedFrameReplies = usesFreshVideoRecovery
@@ -235,9 +236,11 @@ final class CfmotoOutput {
                                 nextFrame = ProcessInfo.processInfo.systemUptime + interval
                             }
                             guard active else { break }
+                            let videoGeneration = conn.currentVideoGeneration
+                            let needsKeyframe = first || videoGeneration != lastVideoGeneration
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = nextImage() else { return nil }
-                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
+                                return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: needsKeyframe)
                             }
                             guard let result else {
                                 if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
@@ -255,12 +258,14 @@ final class CfmotoOutput {
                                 try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false
+                                lastVideoGeneration = videoGeneration
                                 report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
                                 continue
                             }
                             try conn.sendH264(result.data, keyframe: result.isKeyframe)
                             retryAttempt = 0; disconnectedSince = nil
                             first = false
+                            lastVideoGeneration = videoGeneration
                             report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
                         }
                     } catch {

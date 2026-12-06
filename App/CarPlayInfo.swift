@@ -29,8 +29,18 @@ enum CarPlayInfo {
         let drawn = config.viewArea.rect(width: config.width, height: config.height)
         let area: [String: Any] = ["widthPixels": drawn.width, "heightPixels": drawn.height,
                                    "originXPixels": drawn.x, "originYPixels": drawn.y]
-        var view = area; var safe = area; safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
-        let widthPhysical = config.widthPhysicalMM
+        var view = area; var safe = area
+        if config.motorcycleProfile == .cfmoto450CLC, config.viewArea.isFull {
+            // 450CL-C 圆形仪表：地图全圆铺满，safeArea 内缩避开顶部车速与底部档位/油量栏。
+            let safeRect = DisplayViewArea(left: 32, right: 32, top: 92, bottom: 80)
+                .rect(width: config.width, height: config.height)
+            safe = ["widthPixels": safeRect.width, "heightPixels": safeRect.height,
+                    "originXPixels": safeRect.x, "originYPixels": safeRect.y]
+        }
+        safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
+        let widthPhysical = config.motorcycleProfile == .cfmoto450CLC
+            ? min(config.widthPhysicalMM, 125)
+            : config.widthPhysicalMM
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
         let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
             "widthPixels": config.width, "heightPixels": config.height,
@@ -123,8 +133,8 @@ enum CarPlayInfo {
         return report
     }
     /// [select | home<<1 | back<<2, x, y, wheel].
-    static func knobReport(select: Bool = false, home: Bool = false, back: Bool = false, wheel: Int8 = 0) -> Data {
-        Data([(select ? 1 : 0) | (home ? 2 : 0) | (back ? 4 : 0), 0, 0, UInt8(bitPattern: wheel)])
+    static func knobReport(select: Bool = false, home: Bool = false, back: Bool = false, vertical: Int8 = 0, wheel: Int8 = 0) -> Data {
+        Data([(select ? 1 : 0) | (home ? 2 : 0) | (back ? 4 : 0), 0, UInt8(bitPattern: vertical), UInt8(bitPattern: wheel)])
     }
     /// Indices into the media descriptor's usage array.
     enum MediaKey: UInt8 { case play = 1, pause = 2, playPause = 3, next = 4, previous = 5 }
@@ -142,7 +152,7 @@ enum CarPlayInfo {
         return Data([0x05,0x0d,0x09,0x04,0xa1,0x01] + Array(repeating: finger, count: touchContacts).flatMap { $0 } + [0xc0])
     }
     /// Multi-axis controller: button 1 = select, consumer AC Home / AC Back, 5 pad bits,
-    /// absolute X/Y (unused, kept 0) and a relative wheel for focus movement.
+    /// absolute X/Y (centered at 0) and a relative wheel for focus movement.
     private static let knobDescriptor = Data([
         0x05,0x01,0x09,0x08,0xa1,0x01,
         0x05,0x09,0x09,0x01,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x01,0x81,0x02,

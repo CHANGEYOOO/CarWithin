@@ -347,6 +347,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
+    private var remoteVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
     private let keepAliveSwitch = UISwitch()
@@ -364,8 +365,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case zeehoAE6 = 51
         case wuyangNWG150 = 52
         case ufr150vvl = 53
+        case cfmoto450CLC = 54
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6, .cfmoto5, .cfmoto62, .cfmoto450CLC, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150, .zongshenRT150E, .ufr150vvl, .zxmoto820r, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -447,6 +449,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .kove650: return .kove650
             case .qjSaisai600RS: return .qjSaisai600RS
             case .cfmoto500SR: return .cfmoto500SR
+            case .cfmoto450CLC: return .cfmoto450CLC
             case .vogeSR150C: return .vogeSR150C
             case .kove800XEasyConn: return .kove800XEasyConn
             case .kove800XHard: return .kove800XHard
@@ -992,7 +995,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         fullscreenButton.configuration = .borderedProminent()
         fullscreenButton.setTitle(CWL("全屏显示"), for: .normal)
         fullscreenButton.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
-        fullscreenButton.addTarget(self, action: #selector(showFullscreen), for: .touchUpInside)
+        fullscreenButton.addTarget(self, action: #selector(showFullscreenWithRemote), for: .touchUpInside)
         pictureInPictureButton.configuration = .bordered()
         pictureInPictureButton.setTitle(CWL("画中画"), for: .normal)
         pictureInPictureButton.setImage(UIImage(systemName: "pip.enter"), for: .normal)
@@ -1005,6 +1008,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
         stack.addArrangedSubview(controlBar)
+        let remoteButton = UIButton(configuration: .tinted(), primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            let remote = self.carPlayRemotePage()
+            remote.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak remote] _ in
+                remote?.dismiss(animated: true)
+            })
+            self.present(UINavigationController(rootViewController: remote), animated: true)
+        })
+        remoteButton.setTitle(CWL("遥控器"), for: .normal)
+        remoteButton.setImage(UIImage(systemName: "hand.tap"), for: .normal)
+        videoActions.addArrangedSubview(remoteButton)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -1483,6 +1497,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         receiver.setNightMode(night)
     }
+    private func carPlayRemotePage(showPreview: Bool = false) -> CarPlayRemoteViewController {
+        CarPlayRemoteViewController(
+            attachPreview: showPreview ? { [weak self] in self?.attachRemotePreview(to: $0) } : nil,
+            detachPreview: showPreview ? { [weak self] in self?.detachRemotePreview(from: $0) } : nil
+        ) { [weak self] control in
+            guard let self else { return }
+            guard self.running else {
+                return
+            }
+            self.receiver.press(control)
+        }
+    }
+
     private func makeControlButton(_ control: CarPlayControl) -> UIButton {
         var configuration = UIButton.Configuration.tinted()
         configuration.image = UIImage(systemName: control.symbol)
@@ -1764,8 +1791,39 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard fullscreenContainer != nil, UIDevice.current.userInterfaceIdiom == .pad else { return .all }
         return orientationControl.selectedSegmentIndex == 1 ? .portrait : .landscape
     }
+    @objc private func showFullscreenWithRemote() {
+        guard displayedVideo else { return }
+        let remote = carPlayRemotePage(showPreview: true)
+        let navigation = CarPlayRemoteFullscreenNavigationController(rootViewController: remote)
+        navigation.modalPresentationStyle = .fullScreen
+        present(navigation, animated: true)
+    }
+
+    private func attachRemotePreview(to container: UIView) {
+        guard videoSurface.superview !== container else { return }
+        hideFullscreen()
+        NSLayoutConstraint.deactivate(inlineVideoConstraints)
+        NSLayoutConstraint.deactivate(remoteVideoConstraints)
+        container.addSubview(videoSurface)
+        remoteVideoConstraints = [
+            videoSurface.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            videoSurface.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            videoSurface.topAnchor.constraint(equalTo: container.topAnchor),
+            videoSurface.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(remoteVideoConstraints)
+    }
+
+    private func detachRemotePreview(from container: UIView) {
+        guard videoSurface.superview === container else { return }
+        NSLayoutConstraint.deactivate(remoteVideoConstraints)
+        remoteVideoConstraints = []
+        restoreInlineVideoSurface()
+        pictureInPicture.sourceMayBeReady()
+    }
+
     @objc private func showFullscreen() {
-        guard displayedVideo, fullscreenContainer == nil else { return }
+        guard displayedVideo, fullscreenContainer == nil, remoteVideoConstraints.isEmpty else { return }
         view.endEditing(true)
         NSLayoutConstraint.deactivate(inlineVideoConstraints)
         videoSurface.removeFromSuperview()
@@ -2831,7 +2889,7 @@ extension ReceiverViewController {
             (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
             (CWL("台铃"), [.tailing]),
             (CWL("极核"), [.zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .zeehoAE6]),
-            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .cfmoto500SR]),
+            (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto450CLC, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .cfmoto500SR]),
             (CWL("首驱"), [.shouqu, .shouqu5, .shouqu5JPEG, .shouqu62]),
             (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25, .wuyangNWG150]),
             (CWL("赛科龙"), [.zongshenRT150E]),
@@ -3478,6 +3536,7 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.soundPage() },
                     .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
                     .page(CWL("车辆名称与按钮"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
+                    .page(CWL("CarPlay 遥控器"), icon: ("hand.tap", .systemBlue)) { [unowned self] in self.carPlayRemotePage() },
                     .page(CWL("车把按键（实验）"), icon: ("gamecontroller", .systemBlue)) { [unowned self] in self.handlebarPage() }
                 ]),
                 SettingsSection("电池", [
@@ -3798,6 +3857,22 @@ extension ReceiverViewController {
         "handlebarBluetooth.\(outputMode.rawValue).\(field)"
     }
 
+    private func migrateHandlebarPreset() {
+        let defaults = UserDefaults.standard
+        let key = handlebarPreference("mapping")
+        let actions: HandlebarBluetoothControl.Actions
+        switch defaults.integer(forKey: key) {
+        case 4: actions = .navigationHold
+        case 5: actions = .confirmBack
+        case 6: actions = .navigation
+        default: return
+        }
+        for gesture in HandlebarBluetoothControl.Gesture.allCases {
+            defaults.set(actions.values[gesture]?.rawValue ?? "", forKey: handlebarPreference("action." + gesture.rawValue))
+        }
+        defaults.set(HandlebarBluetoothControl.Mapping.custom.rawValue, forKey: key)
+    }
+
     private var hasLegacySingleTapMapping: Bool {
         let defaults = UserDefaults.standard
         if let raw = defaults.object(forKey: handlebarPreference("mapping")) as? Int {
@@ -3826,20 +3901,31 @@ extension ReceiverViewController {
 
     private var handlebarActions: HandlebarBluetoothControl.Actions {
         switch handlebarMapping {
-        case .navigation: .navigation
+        case .navigation: outputMode == .cfmoto450CLC ? .navigationHold : .navigation
         case .siriHome: .siriHome
         case .custom: customHandlebarActions()
         }
+    }
+
+    private static let handlebarDoubleTapRange = 100...2000
+
+    private var handlebarDoubleTapMilliseconds: Int {
+        let saved = UserDefaults.standard.object(forKey: handlebarPreference("doubleTapMilliseconds")) as? Int
+        let value = saved ?? (outputMode == .cfmoto450CLC ? 1200 : 280)
+        return min(max(value, Self.handlebarDoubleTapRange.lowerBound), Self.handlebarDoubleTapRange.upperBound)
     }
 
     private func refreshHandlebarBluetooth() {
         guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
             handlebarBluetooth.stop(); return
         }
+        migrateHandlebarPreset()
         handlebarBluetooth.update(
             volume: UserDefaults.standard.bool(forKey: handlebarPreference("volume")),
             actions: handlebarActions,
             restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
+            useTrackCommands: outputMode == .cfmoto450CLC,
+            doubleTapWindow: handlebarMapping == .custom ? Double(handlebarDoubleTapMilliseconds) / 1_000 : 0.28,
             host: view)
     }
 
@@ -3852,6 +3938,8 @@ extension ReceiverViewController {
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
                 self?.refreshHandlebarBluetooth()
             }
+            let usesTrackCommands = outputMode == .cfmoto450CLC
+            migrateHandlebarPreset()
             let choices = HandlebarBluetoothControl.Mapping.allCases
             let mappingKey = handlebarPreference("mapping")
             let mapping = ChoiceMenu(items: choices.map(\.title), wrapsTitle: true)
@@ -3875,7 +3963,7 @@ extension ReceiverViewController {
             let slider = MPVolumeView()
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, [
                 .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
@@ -3883,7 +3971,7 @@ extension ReceiverViewController {
             if handlebarMapping == .custom {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let actions = customHandlebarActions()
-                let rows = HandlebarBluetoothControl.Gesture.allCases.map { gesture in
+                var rows = HandlebarBluetoothControl.Gesture.allCases.map { gesture in
                     let menu = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
                     menu.selectedSegmentIndex = available.firstIndex(of: actions.values[gesture]) ?? 0
                     let key = handlebarPreference("action." + gesture.rawValue)
@@ -3894,8 +3982,52 @@ extension ReceiverViewController {
                     }, for: .valueChanged)
                     return SettingsRow.control(gesture.title, menu)
                 }
-                sections.append(SettingsSection(CWL("自定义按键"), footer: CWL("双击设为不映射时，对应的单击立即执行。"), rows))
+                let windowSlider = UISlider()
+                windowSlider.minimumValue = Float(Self.handlebarDoubleTapRange.lowerBound)
+                windowSlider.maximumValue = Float(Self.handlebarDoubleTapRange.upperBound)
+                windowSlider.value = Float(handlebarDoubleTapMilliseconds)
+                windowSlider.accessibilityLabel = CWL("双击窗口")
+                let windowLabel = UILabel()
+                windowLabel.font = .preferredFont(forTextStyle: .subheadline)
+                windowLabel.adjustsFontForContentSizeCategory = true
+                windowLabel.text = CWL("双击窗口 · {1} 毫秒", [String(handlebarDoubleTapMilliseconds)])
+                windowSlider.accessibilityValue = CWL("{1} 毫秒", [String(handlebarDoubleTapMilliseconds)])
+                let windowKey = handlebarPreference("doubleTapMilliseconds")
+                windowSlider.addAction(UIAction { [weak self, weak windowSlider, weak windowLabel] _ in
+                    guard let windowSlider else { return }
+                    let milliseconds = Int(windowSlider.value.rounded())
+                    windowLabel?.text = CWL("双击窗口 · {1} 毫秒", [String(milliseconds)])
+                    windowSlider.accessibilityValue = CWL("{1} 毫秒", [String(milliseconds)])
+                    guard UserDefaults.standard.integer(forKey: windowKey) != milliseconds else { return }
+                    UserDefaults.standard.set(milliseconds, forKey: windowKey)
+                    self?.refreshHandlebarBluetooth()
+                }, for: .valueChanged)
+                let windowControl = UIStackView(arrangedSubviews: [windowLabel, windowSlider])
+                windowControl.axis = .vertical
+                windowControl.spacing = 4
+                rows.append(.view(windowControl))
+                let help = usesTrackCommands
+                    ? CWL("开启双击映射后，对应的单击会等到双击窗口结束。长按映射需收到车把的上一曲或下一曲指令。")
+                    : CWL("同一个键设置长按后优先识别长按，双击映射暂停。长按和双击均设为不映射时，单击立即执行。")
+                sections.append(SettingsSection(CWL("自定义按键"), footer: help, rows))
             }
+            let diagnostics = UILabel()
+            diagnostics.numberOfLines = 0
+            diagnostics.font = .preferredFont(forTextStyle: .footnote)
+            diagnostics.adjustsFontForContentSizeCategory = true
+            let refreshDiagnostics = { [weak self, weak diagnostics] in
+                guard let self, let diagnostics else { return }
+                let control = self.handlebarBluetooth
+                diagnostics.text = [
+                    control.diagnosticStatus,
+                    "有效音量变化 \(control.volumeEventCount) 次 · 已过滤拨回 \(control.volumeRestoreEventCount) 次",
+                    control.lastVolumeEvent.map { "最近事件：\($0)" },
+                    control.lastMappedAction.map { "最近映射：\($0)" }
+                ].compactMap { $0 }.joined(separator: "\n")
+            }
+            handlebarBluetooth.onDiagnosticsChanged = refreshDiagnostics
+            refreshDiagnostics()
+            sections.append(SettingsSection(CWL("按键诊断"), footer: CWL("停车后测试。开启音量键控制并启动 CarPlay，再按车把键观察计数。"), [.view(diagnostics)]))
             sections.append(SettingsSection(CWL("系统音量"), footer: CWL("启用自动拨回时沿用当前音量。若已到 0% 或 100%，向内调约两档，按键后回到该音量。需要手动调音量时，先关闭自动拨回。"), [.view(slider)]))
             return sections
         }

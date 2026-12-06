@@ -5,12 +5,15 @@ enum CarPlayControl: String, CaseIterable {
     case home, back, select, knobPrevious, knobNext
     case previous, playPause, next
     case siri, hookSwitch
+    case focusUp, focusDown
 
     var title: String {
         switch self {
         case .home: CWL("主页")
         case .back: CWL("返回")
         case .select: CWL("选择")
+        case .focusUp: CWL("向上")
+        case .focusDown: CWL("向下")
         case .knobPrevious: CWL("上一项")
         case .knobNext: CWL("下一项")
         case .previous: CWL("上一曲")
@@ -26,6 +29,8 @@ enum CarPlayControl: String, CaseIterable {
         case .home: "house.fill"
         case .back: "chevron.backward"
         case .select: "smallcircle.filled.circle"
+        case .focusUp: "arrow.up"
+        case .focusDown: "arrow.down"
         case .knobPrevious: "chevron.up"
         case .knobNext: "chevron.down"
         case .previous: "backward.fill"

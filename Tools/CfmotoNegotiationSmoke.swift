@@ -41,6 +41,13 @@ func cfmotoNegotiationSmoke() throws {
     precondition(ns125Extended.replyPayload == ns125.replyPayload + Data([1]))
     let unchanged = try PxcConnection.captureConfiguration(ns125Body)
     precondition(unchanged.size.fps == 30 && unchanged.replyPayload.count == 9)
+    // Anonymized 376-byte CONFIG_CAPTURE prefix for CFMOTO 450CL-C: 544x512, fps=0, encoder=2, ext=1.
+    let cfmoto450CLCBody = Data([0x20, 0x02, 0x00, 0x02, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0,
+                                 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 3, 0, 0, 1, 0, 0]
+        + Array(repeating: 0x41, count: 344))
+    let cfmoto450CLC = try PxcConnection.captureConfiguration(cfmoto450CLCBody, variant: .cfmoto450CLC)
+    precondition(cfmoto450CLC.size == .init(width: 544, height: 512, fps: 30) && cfmoto450CLC.encoder == 2 && cfmoto450CLC.extensionFlag == 1)
+    precondition(cfmoto450CLC.replyPayload == Data([2, 0, 0, 0, 0x20, 0x02, 0x00, 0x02, 1]))
     // Anonymized 376-byte CONFIG_CAPTURE prefix for Sundiro Honda NS150GX (2025): 800x350, fps=0, encoder=2, ext=0.
     let ns150gxBody = Data([0x20, 0x03, 0x5e, 0x01, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0]
         + Array(repeating: 0, count: 16) + Array(repeating: 0x41, count: 344))

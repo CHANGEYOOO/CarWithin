@@ -500,6 +500,8 @@ final class NativeReceiver {
         case .home: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(home: true), release: knobUp)
         case .back: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(back: true), release: knobUp)
         case .select: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(select: true), release: knobUp)
+        case .focusUp: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(vertical: -127), release: knobUp)
+        case .focusDown: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(vertical: 127), release: knobUp)
         case .knobPrevious: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(wheel: -1), release: knobUp)
         case .knobNext: media.pressHID(CarPlayInfo.HID.knob, CarPlayInfo.knobReport(wheel: 1), release: knobUp)
         case .previous: media.pressHID(CarPlayInfo.HID.media, Data([CarPlayInfo.MediaKey.previous.rawValue]), release: Data([0]))

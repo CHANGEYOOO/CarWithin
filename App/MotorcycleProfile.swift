@@ -7,6 +7,7 @@ enum MotorcycleProfile: String, CaseIterable {
     case zongshenRT150E, kove450RRManIsland2, shouqu5, shouqu62, shouqu5JPEG, ufr150vvl
 
     case kove650, qjSaisai600RS, cfmoto500SR, vogeSR150C, kove800XEasyConn, kove800XTravel24, kove450R, kove450RR, kove450RRHighPerf
+    case cfmoto450CLC
 
     case kove800XHard
 
@@ -36,7 +37,7 @@ enum MotorcycleProfile: String, CaseIterable {
             .wuyangNWG150: "五羊本田 NWG150",
             .zongshenRT150E: "赛科龙 RT150E 5 寸",
             .kove650: "凯越 650", .qjSaisai600RS: "钱江 26 款赛 600RS 竞技版",
-            .cfmoto500SR: "春风 500SR", .vogeSR150C: "无极 SR150C",
+            .cfmoto500SR: "春风 500SR", .cfmoto450CLC: "春风 450CL-C", .vogeSR150C: "无极 SR150C",
             .kove800XHard: "凯越 800X 硬汉", .kove800XEasyConn: "凯越 800X（23 款旅行版）", .kove800XTravel24: "凯越 800X（24 款旅行版）",
             .kove450R: "凯越 450R（曼岛一代）", .kove450RR: "凯越 450RR（曼岛二代）",
             .kove450RRHighPerf: "凯越 450RR 高性能版", .kove450RRManIsland2: "凯越 450RR 曼岛Ⅱ", .ufr150vvl: "豪爵 UFR150 VVL"]
@@ -61,7 +62,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if self == .shouqu5JPEG { return 800 }
         if let shouquVideoSize { return shouquVideoSize.width }
         switch self { case .kove800XEasyConn: return 448; case .kove800XTravel24: return 600; case .vogeSR150C: return 480; case .kove450RR, .kove450RRManIsland2: return 640; case .sundiroNS125LA, .qjSaisai600RS, .cfmoto500SR, .kove450RRHighPerf: return 800; case .zongshenRT150E: return 480; case .shouqu: return 960; case .kove625X, .koveInstrument: return 640; case .moriniXCape1200: return 1024
-        case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150la: return 896; case .ns150gx25: return 1600; default: return 1280 }
+        case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150la: return 896; case .ns150gx25: return 1600; case .cfmoto450CLC: return 544; default: return 1280 }
     }
     var height: Int {
         if self == .wuyangNWG150 { return 600 }
@@ -70,7 +71,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if self == .shouqu5JPEG { return 480 }
         if let shouquVideoSize { return shouquVideoSize.height }
         switch self { case .cfmoto500SR: return 386; case .kove800XEasyConn: return 832; case .kove800XTravel24: return 1024; case .vogeSR150C: return 800; case .kove450RR, .kove450RRManIsland2: return 352; case .kove650, .kove450R: return 640; case .sundiroNS125LA, .qjSaisai600RS, .kove450RRHighPerf: return 480; case .zongshenRT150E: return 720; case .shouqu: return 416; case .kove625X, .koveInstrument: return 480; case .moriniXCape1200: return 464
-        case .kove450Rally: return 640; case .kove800X: return 1024; case .ns150la: return 768; case .ns150gx25: return 700; default: return 720 }
+        case .kove450Rally: return 640; case .kove800X: return 1024; case .ns150la: return 768; case .ns150gx25: return 700; case .cfmoto450CLC: return 512; default: return 720 }
     }
     var shouquVideoSize: (width: Int, height: Int)? {
         switch self {
@@ -83,8 +84,9 @@ enum MotorcycleProfile: String, CaseIterable {
         if transport == .shouqu { return shouquVideoSize == nil ? 5 : 20 }
         return transport == .yunmo || transport == .erya ? 10 : 30
     }
-    /// 本田车机固定把自己放在 P2P 网关位。
+    /// 本田/春风 450CL-C 车机固定把自己放在 P2P 网关位。
     var defaultAddress: String {
+        if self == .cfmoto450CLC { return "192.168.49.1" }
         if self == .sundiroNS125LA || self == .kove450RRManIsland2 || self == .kove800XHard { return "192.168.13.1" }
         if self == .zongshenRT150E { return "" }
         return transport == .yunmo ? "192.168.4.1" : ""
@@ -143,6 +145,9 @@ enum MotorcycleProfile: String, CaseIterable {
         if transport == .kove24 { text += "\n" + CWL("打开仪表互联页面并加入仪表 Wi-Fi，启动后会自动搜索仪表蓝牙。") }
         if transport == .thinkerRide { text += "\n" + CWL("先扫描并选择自己的仪表蓝牙。连接会执行配对和投屏启停，请按仪表提示确认。") }
         if self == .kove450Rally || self == .kove450R { text += "\n" + CWL("连接过程中，在仪表上长按向上键开启投屏。") }
+        if self == .cfmoto450CLC {
+            text += "\n" + CWL("先在系统设置加入春风 450CL-C 仪表 Wi-Fi 并退出官方 App，在仪表停在「手机互联」页面后启动 CarPlay。默认网关为 192.168.49.1（留空也可自动取本机网段 .1），投屏画面按仪表协商的 544×512@30 输出。")
+        }
         if self == .cfmoto675SRR { text += "\n" + CWL("部分固件使用 Wi-Fi Direct；需先确认 iPhone 能加入仪表网络，不能保证所有固件可用。") }
         if self == .zontes368G || self == .zontes703RR || self == .kove800X { text += "\n" + CWL("上游仍有部分功能或车型兼容性未确认，车把控制尚未接入。") }
         return text
@@ -178,6 +183,9 @@ enum MotorcycleProfile: String, CaseIterable {
         case .cfmoto500SR:
             return .init(width: width, height: height, fps: 25, bitrate: 2_500_000,
                          label: title, discoversEasyConn: true)
+        case .cfmoto450CLC:
+            return .init(width: 544, height: 512, fps: 30, bitrate: 4_000_000,
+                         label: title, discoversEasyConn: false, pxcVariant: .cfmoto450CLC)
         default: break
         }
         let variant: PxcConnection.Variant
